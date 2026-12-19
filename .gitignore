@@ -1,0 +1,10 @@
+build/
+repo-out/
+__pycache__/
+*.pyc
+*.o
+*.tar.gz
+*.tar.zst
+*.img
+*.qcow2
+*.iso
