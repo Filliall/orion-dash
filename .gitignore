@@ -8,3 +8,9 @@ __pycache__/
 *.img
 *.qcow2
 *.iso
+
+# Local R2 publishing scripts and credentials (never commit)
+scripts/publish-*.sh
+.env
+.env.*
+*.secret

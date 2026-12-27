@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Compila e instala o Orion Service Dashboard v2.0 (Qt 6 C++ nativo stripped)
-# + helper root /usr/libexec/orion-service-ctl + Polkit + atalho no Menu Plasma 6
+# Compila e instala o Orion Service Dashboard v3.0 (Qt 6 C++ nativo stripped)
+# + helper root /usr/libexec/orion-service-ctl + Polkit + atalho no Menu Zenith DE
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PATH="/opt/qt6/bin:/opt/kf6/bin:/usr/bin:/usr/sbin:/bin:/sbin:${PATH}"
@@ -28,7 +28,7 @@ g++ -O2 -s -std=c++17 -fPIC \
 
 if command -v objcopy >/dev/null 2>&1; then
     WM_FILE="${TMP_BUILD}/wm.txt"
-    printf 'ORION-OS-AUTHENTIC-BUILD | Orion OS 2.0.1 (Mintaka) KDE Plasma 6 | Built from scratch (LFS r13.1-42 / BLFS r13.1-721) | https://www.quarkapps.com.br/\n' > "$WM_FILE"
+    printf 'ORION-OS-AUTHENTIC-BUILD | Orion OS 3.0 (Zenith DE) | Built from scratch (LFS/BLFS) | https://www.quarkapps.com.br/\n' > "$WM_FILE"
     objcopy --add-section ".note.orion=${WM_FILE}" \
             --set-section-flags .note.orion=noload,readonly \
             "${TMP_BUILD}/orion-dash"
