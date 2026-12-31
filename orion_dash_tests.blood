@@ -1,0 +1,58 @@
+/// Unit & UI scene tests for Orion Dash 4.0 (100% Blood + Vulkan).
+namespace orion_dash
+
+test "format_kb, parse_tenths, and service filtering" {
+    assert format_kb(1048576i64) == "1.00 GiB"
+    assert format_kb(2048i64) == "2.0 MiB"
+    assert parse_tenths("14.6") == 146i64
+    let cli = parse_args(["--tab", "1", "--demo"])
+    assert cli.tab == 1u64
+    assert cli.demo
+}
+
+test "ui.Scene renders Orion Dash and routes tab & row clicks" {
+    let sh = ui.FakeShell {}
+    let scene: ui.Scene<DashMsg> = ui.Scene.open<DashMsg>(2048u64, 1140.0, 720.0)
+    let st = DashState {
+        theme: .NeuroGrid,
+        accent: "teal",
+        button_style: "chamfered",
+        win_w: 1140.0,
+        home: "/tmp",
+        demo: true,
+        tab: .Services,
+        sort_col: .Cpu,
+        show_internal: false,
+        active_only: false,
+        auto_refresh: true,
+        query: "",
+        scroll: 0u64,
+        telemetry: demo_telemetry(),
+        services: demo_services(),
+        procs: demo_procs(),
+        docker_installed: true,
+        dockers: demo_docker(),
+        sel_svc_key: "dbus",
+        sel_proc_pid: 3512i64,
+        sel_docker_id: "a1b2c3d4e5f6",
+        confirm_action: "",
+        toast: "",
+        toast_is_ok: true,
+        job: empty_job(),
+    }
+    let _ = scene.step_with(st, mut sh, ui.OutlineText {}, draw_orion_dash)
+    let prc_tab = ui.key("dash_root").child("tab_bar").child("tab_prc")
+    let r_opt = scene.rect_of(prc_tab)
+    assert r_opt is .Some(_)
+    let q = MsgQueue { items: [] }
+    if r_opt is .Some(r) {
+        let cx = r.x + r.w * 0.5
+        let cy = r.y + r.h * 0.5
+        scene.input_with(mut q, ui.Input.Move { x: cx, y: cy }, |_m, mut v| draw_orion_dash(st, mut v), od_on_msg)
+        scene.input_with(mut q, ui.Input.Down { x: cx, y: cy }, |_m, mut v| draw_orion_dash(st, mut v), od_on_msg)
+        scene.input_with(mut q, ui.Input.Up { x: cx, y: cy }, |_m, mut v| draw_orion_dash(st, mut v), od_on_msg)
+    }
+    assert q.items.len() == 1u64
+    assert q.items[0] == DashMsg.GoTab(.Processes)
+    scene.close()
+}

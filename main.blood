@@ -1,0 +1,561 @@
+/// Orion Dash 4.0 — Native GPU Service & Process Dashboard for Orion OS (100% Blood + Vulkan/Wayland).
+namespace orion_dash
+
+priv const od_EVENT_CAP: u64 = 32u64
+
+@derive(Eq, Show)
+pub struct CliArgs {
+    show_help: bool = false,
+    show_version: bool = false,
+    demo: bool = false,
+    tab: u64 = 0u64,
+    screenshot: Option<str> = .None,
+}
+
+priv struct MsgQueue {
+    items: Vec<DashMsg>,
+}
+
+priv fn od_on_msg(mut q: MsgQueue, move msg: DashMsg, move cmds: ui.Cmds<DashMsg>) -> ui.Cmds<DashMsg> {
+    q.items.push(msg)
+    cmds
+}
+
+pub fn od_fx_to_pt(v: i32) -> f32 {
+    v.to_f32() / 16.0
+}
+
+pub fn parse_args(args: [str]) -> CliArgs {
+    let res = CliArgs {}
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" {
+            res.show_help = true
+            return res
+        } else if a == "-v" || a == "-V" || a == "--version" {
+            res.show_version = true
+            return res
+        } else if a == "--demo" {
+            res.demo = true
+            i += 1u64
+        } else if a == "--tab" && i + 1u64 < args.len() {
+            res.tab = std.num.parse_u64(args[i + 1u64]) ?? 0u64
+            i += 2u64
+        } else if a == "--screenshot" && i + 1u64 < args.len() {
+            res.screenshot = .Some(args[i + 1u64].clone())
+            i += 2u64
+        } else {
+            i += 1u64
+        }
+    }
+    res
+}
+
+priv fn decode_cp(cp_i32: i32) -> str {
+    if cp_i32 < 32i32 || cp_i32 == 127i32 {
+        return ""
+    }
+    let cp = cp_i32.to_u32()
+    let b = std.bytes.Bytes.with_capacity(4u64)
+    if cp < 0x80u32 {
+        b.push_byte(cp.to_u8())
+    } else if cp < 0x800u32 {
+        b.push_byte((0xC0u32 | (cp >> 6u32)).to_u8())
+        b.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else if cp < 0x10000u32 {
+        b.push_byte((0xE0u32 | (cp >> 12u32)).to_u8())
+        b.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    } else {
+        b.push_byte((0xF0u32 | (cp >> 18u32)).to_u8())
+        b.push_byte((0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+        b.push_byte((0x80u32 | (cp & 0x3Fu32)).to_u8())
+    }
+    std.text.from_utf8_slice(b.view_of()) catch { std.Malformed { .. } => "?" }
+}
+
+priv fn pop_last_char(s: str) -> str {
+    if s.is_empty() { return "" }
+    let cut = s.floor_char_boundary(s.len() - 1u64)
+    s[0..cut].clone()
+}
+
+priv fn od_bind_fonts(mut sh: ui.Window) needs { ui.WindowHost } {
+    let _ = sh.font(ui.FACE_REGULAR, "Inter", 0u8)
+        || sh.font(ui.FACE_REGULAR, "Noto Sans", 0u8)
+        || sh.font(ui.FACE_REGULAR, "DejaVu Sans", 0u8)
+    let _ = sh.font(ui.FACE_MEDIUM, "Inter", 1u8)
+        || sh.font(ui.FACE_MEDIUM, "DejaVu Sans", 0u8)
+    let _ = sh.font(ui.FACE_SEMIBOLD, "Inter", 3u8)
+        || sh.font(ui.FACE_SEMIBOLD, "DejaVu Sans", 3u8)
+    let _ = sh.font(ui.FACE_MONO, "JetBrains Mono", 0u8)
+        || sh.font(ui.FACE_MONO, "DejaVu Sans Mono", 0u8)
+        || sh.font(ui.FACE_MONO, "monospace", 0u8)
+}
+
+priv fn refresh_data(mut st: DashState) needs { std.sys.Process } {
+    st.telemetry = read_telemetry(st.demo)
+    st.services = scan_services(st.demo)
+    st.procs = scan_procs(st.demo)
+    let (dk_ok, dks) = scan_docker(st.demo)
+    st.docker_installed = dk_ok
+    st.dockers = move dks
+    if find_selected_svc(st) is .None && st.services.len() > 0u64 {
+        st.sel_svc_key = st.services[0].key.clone()
+    }
+    if find_selected_proc(st) is .None && st.procs.len() > 0u64 {
+        st.sel_proc_pid = st.procs[0].pid
+    }
+    if find_selected_docker(st) is .None && st.dockers.len() > 0u64 {
+        st.sel_docker_id = st.dockers[0].id.clone()
+    }
+}
+
+pub fn od_handle_msg(mut st: DashState, msg: DashMsg) needs { std.sys.Process } {
+    match msg {
+        .GoTab(t) => {
+            st.tab = t
+            st.scroll = 0u64
+            st.confirm_action = ""
+        },
+        .SortBy(c) => {
+            st.sort_col = c
+            st.scroll = 0u64
+        },
+        .ToggleShowInternal => {
+            st.show_internal = !st.show_internal
+            st.scroll = 0u64
+        },
+        .ToggleActiveOnly => {
+            st.active_only = !st.active_only
+            st.scroll = 0u64
+        },
+        .ToggleAutoRefresh => {
+            st.auto_refresh = !st.auto_refresh
+        },
+        .RefreshNow => {
+            refresh_data(mut st)
+            st.toast_is_ok = true
+            st.toast = "✓ Telemetria, serviços e processos atualizados!"
+        },
+        .ScrollUp => {
+            if st.scroll >= 3u64 { st.scroll -= 3u64 } else { st.scroll = 0u64 }
+        },
+        .ScrollDown => {
+            let total: u64 = match st.tab {
+                .Services => visible_services(st).len(),
+                .Processes => visible_procs(st).len(),
+                .Docker => visible_dockers(st).len(),
+            }
+            let max_o = if total > DASH_PAGE_SIZE { total - DASH_PAGE_SIZE } else { 0u64 }
+            let nxt = st.scroll + 3u64
+            st.scroll = if nxt > max_o { max_o } else { nxt }
+        },
+        .SelectRow(vi) => {
+            st.confirm_action = ""
+            match st.tab {
+                .Services => {
+                    let vis = visible_services(st)
+                    if vi < vis.len() { st.sel_svc_key = st.services[vis[vi]].key.clone() }
+                },
+                .Processes => {
+                    let vis = visible_procs(st)
+                    if vi < vis.len() { st.sel_proc_pid = st.procs[vis[vi]].pid }
+                },
+                .Docker => {
+                    let vis = visible_dockers(st)
+                    if vi < vis.len() { st.sel_docker_id = st.dockers[vis[vi]].id.clone() }
+                },
+            }
+        },
+        .SvcStart => {
+            if st.job.active { return }
+            if find_selected_svc(st) is .Some(si) {
+                let nm = st.services[si].name.clone()
+                run_service_ctl(mut st.job, "start", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Iniciando serviço ${nm}..."
+            }
+        },
+        .SvcStop => {
+            if st.job.active { return }
+            if find_selected_svc(st) is .Some(si) {
+                if st.services[si].critical {
+                    st.confirm_action = "stop_svc"
+                } else {
+                    let nm = st.services[si].name.clone()
+                    run_service_ctl(mut st.job, "stop", nm, st.demo)
+                    st.toast_is_ok = true
+                    st.toast = "↻ Parando serviço ${nm}..."
+                }
+            }
+        },
+        .SvcConfirmStop => {
+            st.confirm_action = ""
+            if find_selected_svc(st) is .Some(si) {
+                let nm = st.services[si].name.clone()
+                run_service_ctl(mut st.job, "stop", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Parando serviço crítico ${nm}..."
+            }
+        },
+        .SvcCancelConfirm => { st.confirm_action = "" },
+        .SvcRestart => {
+            if st.job.active { return }
+            if find_selected_svc(st) is .Some(si) {
+                let nm = st.services[si].name.clone()
+                run_service_ctl(mut st.job, "restart", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Reiniciando serviço ${nm}..."
+            }
+        },
+        .SvcEnableBoot => {
+            if st.job.active { return }
+            if find_selected_svc(st) is .Some(si) {
+                let nm = st.services[si].name.clone()
+                run_service_ctl(mut st.job, "enable", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Habilitando ${nm} no boot..."
+            }
+        },
+        .SvcDisableBoot => {
+            if st.job.active { return }
+            if find_selected_svc(st) is .Some(si) {
+                let nm = st.services[si].name.clone()
+                run_service_ctl(mut st.job, "disable", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Desabilitando ${nm} no boot..."
+            }
+        },
+        .SvcLogs => {
+            if st.job.active { return }
+            if find_selected_svc(st) is .Some(si) {
+                let nm = st.services[si].name.clone()
+                run_service_ctl(mut st.job, "logs", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Lendo logs de ${nm}..."
+            }
+        },
+        .ProcTerm => {
+            if find_selected_proc(st) is .Some(pi) {
+                let pid = st.procs[pi].pid
+                let comm = st.procs[pi].comm.clone()
+                if !st.demo {
+                    let (ok, _) = run_sh("kill -TERM ${pid} 2>&1")
+                    refresh_data(mut st)
+                    st.toast_is_ok = ok
+                    st.toast = if ok { "✓ SIGTERM enviado para ${comm} (PID ${pid})." } else { "✕ Sem permissão para encerrar PID ${pid}." }
+                } else {
+                    st.toast_is_ok = true
+                    st.toast = "✓ [demo] SIGTERM enviado para ${comm}."
+                }
+            }
+        },
+        .ProcKillReq => {
+            if find_selected_proc(st) is .Some(_) {
+                st.confirm_action = "kill_proc"
+            }
+        },
+        .ProcKillConfirm => {
+            st.confirm_action = ""
+            if find_selected_proc(st) is .Some(pi) {
+                let pid = st.procs[pi].pid
+                let comm = st.procs[pi].comm.clone()
+                if !st.demo {
+                    let (ok, _) = run_sh("kill -KILL ${pid} 2>&1")
+                    refresh_data(mut st)
+                    st.toast_is_ok = ok
+                    st.toast = if ok { "✓ SIGKILL enviado para ${comm} (PID ${pid})." } else { "✕ Sem permissão para matar PID ${pid}." }
+                } else {
+                    st.toast_is_ok = true
+                    st.toast = "✓ [demo] SIGKILL enviado para ${comm}."
+                }
+            }
+        },
+        .DockerStart => {
+            if st.job.active { return }
+            if find_selected_docker(st) is .Some(di) {
+                let nm = st.dockers[di].name.clone()
+                run_service_ctl(mut st.job, "docker-start", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Iniciando container ${nm}..."
+            }
+        },
+        .DockerStop => {
+            if st.job.active { return }
+            if find_selected_docker(st) is .Some(di) {
+                let nm = st.dockers[di].name.clone()
+                run_service_ctl(mut st.job, "docker-stop", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Parando container ${nm}..."
+            }
+        },
+        .DockerRestart => {
+            if st.job.active { return }
+            if find_selected_docker(st) is .Some(di) {
+                let nm = st.dockers[di].name.clone()
+                run_service_ctl(mut st.job, "docker-restart", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Reiniciando container ${nm}..."
+            }
+        },
+        .DockerLogs => {
+            if st.job.active { return }
+            if find_selected_docker(st) is .Some(di) {
+                let nm = st.dockers[di].name.clone()
+                run_service_ctl(mut st.job, "docker-logs", nm, st.demo)
+                st.toast_is_ok = true
+                st.toast = "↻ Lendo logs do container ${nm}..."
+            }
+        },
+        .ClearLog => { st.job.lines = [] },
+    }
+}
+
+priv fn od_run(cli: CliArgs) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, ui.WindowHost } {
+    if cli.show_version {
+        std.sys.Stdio.write_out(std.bytes.of_str("orion-dash ${ORION_DASH_VERSION} (Orion OS Zenith · 100% Blood + Vulkan)\n")) catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+    if cli.show_help {
+        let help = """
+Orion Service Dashboard v${ORION_DASH_VERSION} (100% Blood + Vulkan)
+
+Uso:
+  orion-dash [--tab 0|1|2] [--demo] [--screenshot <png>] [--version]
+"""
+        std.sys.Stdio.write_out(std.bytes.of_str(help)) catch { std.sys.IoError { .. } => return 1u8 }
+        return 0u8
+    }
+
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let win_w: f32 = 1140.0
+    let win_h: f32 = 720.0
+    let mode = if cli.screenshot is .Some(_) {
+        ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x }
+    } else {
+        ui.SurfaceMode.Standard {
+            start_hidden: false,
+            unified_toolbar: false,
+            tabbed: false,
+            min_w_pt: 860.0,
+            min_h_pt: 540.0,
+        }
+    }
+
+    let sh = ui.Window.open(win_w, win_h, "Orion Service Dashboard — Painel de Serviços", .Dark, mode)
+    if !sh.is_open() {
+        std.sys.Stdio.eprintln("orion-dash: falha ao abrir janela GPU Wayland/Vulkan")
+        return 1u8
+    }
+    od_bind_fonts(mut sh)
+
+    let init_tab: DashTab = match cli.tab {
+        1u64 => .Processes,
+        2u64 => .Docker,
+        _ => .Services,
+    }
+    let svcs = scan_services(cli.demo)
+    let procs = scan_procs(cli.demo)
+    let (dk_ok, dks) = scan_docker(cli.demo)
+    let sel_pr = if procs.len() > 0u64 { procs[0].pid } else { 0i64 }
+    let sel_dk = if dks.len() > 0u64 { dks[0].id.clone() } else { "" }
+    let t_sync = load_zenith_theme_sync(home, false)
+
+    let st = DashState {
+        theme: t_sync.theme,
+        accent: t_sync.accent,
+        button_style: t_sync.button_style,
+        win_w,
+        home,
+        demo: cli.demo,
+        tab: init_tab,
+        sort_col: .Cpu,
+        show_internal: false,
+        active_only: false,
+        auto_refresh: true,
+        query: "",
+        scroll: 0u64,
+        telemetry: read_telemetry(cli.demo),
+        services: move svcs,
+        procs: move procs,
+        docker_installed: dk_ok,
+        dockers: move dks,
+        sel_svc_key: "",
+        sel_proc_pid: sel_pr,
+        sel_docker_id: move sel_dk,
+        confirm_action: "",
+        toast: "",
+        toast_is_ok: true,
+        job: empty_job(),
+    }
+    let vis0 = visible_services(st)
+    if vis0.len() > 0u64 {
+        st.sel_svc_key = st.services[vis0[0]].key.clone()
+    }
+
+    let scene: ui.Scene<DashMsg> = ui.Scene.open<DashMsg>(2048u64, win_w, win_h)
+    scene.prefer(.Instant)
+
+    if cli.screenshot is .Some(shot_path) {
+        let kind = scene.step_host_with(st, mut sh, draw_orion_dash)
+        if !(kind is ui.engine.FrameKind.Idle) {
+            let _ = sh.present_offscreen(mut scene, kind, false)
+        }
+        let ok = sh.screenshot(shot_path)
+        scene.close()
+        sh.close()
+        return if ok { 0u8 } else { 1u8 }
+    }
+
+    let k0 = scene.step_host_with(st, mut sh, draw_orion_dash)
+    if !(k0 is ui.engine.FrameKind.Idle) {
+        let _ = sh.present(mut scene, k0, true)
+    }
+
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(
+        od_EVENT_CAP,
+        ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 },
+    )
+    let running = true
+    let dirty = false
+    let poll_tick: u64 = 0u64
+    let auto_tick: u64 = 0u64
+    let theme_tick: u64 = 0u64
+
+    while running {
+        let wait_ms: u64 = if dirty { 1u64 } else { 16u64 }
+        let ev_slice = std.buf.slice_mut(mut ev_buf, 0u64, od_EVENT_CAP)
+        let ev_count = sh.poll(wait_ms, mut ev_slice)
+        if !st.demo {
+            theme_tick += 1u64
+            if theme_tick >= 45u64 {
+                theme_tick = 0u64
+                let cur_sync = load_zenith_theme_sync(st.home, false)
+                if cur_sync.theme != st.theme || cur_sync.accent != st.accent || cur_sync.button_style != st.button_style {
+                    st.theme = cur_sync.theme
+                    st.accent = cur_sync.accent
+                    st.button_style = cur_sync.button_style
+                    dirty = true
+                }
+            }
+        }
+        let q = MsgQueue { items: [] }
+
+        for ei in 0..ev_count {
+            let ev = ev_buf[ei]
+            if ev.kind == ui.engine.EV_QUIT {
+                running = false
+                break
+            } else if ev.kind == ui.engine.EV_RESIZE {
+                let nw = od_fx_to_pt(ev.a)
+                let nh = od_fx_to_pt(ev.b)
+                if nw >= 680.0 && nh >= 420.0 {
+                    win_w = nw
+                    win_h = nh
+                    st.win_w = nw
+                    scene.input_with(mut q, ui.Input.Resize { width: nw, height: nh }, |_m, mut v| draw_orion_dash(st, mut v), od_on_msg)
+                    dirty = true
+                }
+            } else if ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP {
+                let ex = od_fx_to_pt(ev.a)
+                let ey = od_fx_to_pt(ev.b)
+                let inp = if ev.kind == ui.engine.EV_DOWN {
+                    ui.Input.Down { x: ex, y: ey }
+                } else if ev.kind == ui.engine.EV_UP {
+                    ui.Input.Up { x: ex, y: ey }
+                } else {
+                    ui.Input.Move { x: ex, y: ey }
+                }
+                scene.input_with(mut q, inp, |_m, mut v| draw_orion_dash(st, mut v), od_on_msg)
+                dirty = true
+            } else if ev.kind == ui.engine.EV_SCROLL {
+                let dy = od_fx_to_pt(ev.b)
+                if dy < 0.0 {
+                    q.items.push(DashMsg.ScrollDown)
+                    dirty = true
+                } else if dy > 0.0 {
+                    q.items.push(DashMsg.ScrollUp)
+                    dirty = true
+                }
+            } else if ev.kind == ui.engine.EV_TEXT {
+                let ch = decode_cp(ev.b)
+                if !ch.is_empty() && st.query.len() < 48u64 {
+                    st.query = "${st.query}${ch}"
+                    st.scroll = 0u64
+                    dirty = true
+                }
+            } else if ev.kind == ui.engine.EV_KEY {
+                let code = ev.a
+                if code == ui.engine.HOST_KEY_BACKSPACE && !st.query.is_empty() {
+                    st.query = pop_last_char(st.query)
+                    st.scroll = 0u64
+                    dirty = true
+                } else if code == ui.engine.HOST_KEY_ESCAPE {
+                    st.query = ""
+                    st.confirm_action = ""
+                    st.scroll = 0u64
+                    dirty = true
+                } else if code == ui.engine.HOST_KEY_UP || code == ui.engine.HOST_KEY_PAGE_UP {
+                    q.items.push(DashMsg.ScrollUp)
+                    dirty = true
+                } else if code == ui.engine.HOST_KEY_DOWN || code == ui.engine.HOST_KEY_PAGE_DOWN {
+                    q.items.push(DashMsg.ScrollDown)
+                    dirty = true
+                }
+            }
+        }
+
+        for mi in 0..q.items.len() {
+            od_handle_msg(mut st, q.items[mi])
+            dirty = true
+        }
+
+        if st.job.active {
+            poll_tick += 1u64
+            if poll_tick >= 6u64 {
+                poll_tick = 0u64
+                if poll_bg_job(mut st.job) is .Some(rc) {
+                    refresh_data(mut st)
+                    if rc == 0i64 {
+                        st.toast_is_ok = true
+                        st.toast = "✓ Concluído com sucesso: ${st.job.title} — painel atualizado!"
+                    } else {
+                        st.toast_is_ok = false
+                        st.toast = "✕ Erro (código ${rc}) em '${st.job.title}'. Veja o console."
+                    }
+                }
+                dirty = true
+            }
+        } else if st.auto_refresh && !st.demo {
+            auto_tick += 1u64
+            if auto_tick >= 185u64 {
+                auto_tick = 0u64
+                refresh_data(mut st)
+                dirty = true
+            }
+        }
+
+        if dirty {
+            scene.invalidate()
+            let kind = scene.step_host_with(st, mut sh, draw_orion_dash)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut scene, kind, true)
+            }
+            dirty = false
+        }
+    }
+
+    scene.close()
+    sh.close()
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let cli = parse_args(std.os.args())
+        od_run(cli)
+    }
+}

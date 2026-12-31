@@ -1,16 +1,3 @@
-build/
-repo-out/
-__pycache__/
-*.pyc
-*.o
-*.tar.gz
-*.tar.zst
-*.img
-*.qcow2
-*.iso
-
-# Local R2 publishing scripts and credentials (never commit)
-scripts/publish-*.sh
-.env
-.env.*
-*.secret
+orion-dash
+.blood/
+*.png

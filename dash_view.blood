@@ -1,0 +1,756 @@
+/// Declarative GPU UI for Orion Dash 4.0 (Services, Processes, Docker & Live Telemetry).
+namespace orion_dash
+
+pub const DASH_PAGE_SIZE: u64 = 10u64
+
+@derive(Copy, Eq, Show)
+pub enum DashTab {
+    Services,
+    Processes,
+    Docker,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SortCol {
+    Name,
+    Cpu,
+    Ram,
+    Status,
+}
+
+@derive(Copy, Eq, Show)
+pub enum DashMsg {
+    GoTab(DashTab),
+    SortBy(SortCol),
+    ToggleShowInternal,
+    ToggleActiveOnly,
+    ToggleAutoRefresh,
+    RefreshNow,
+    ScrollUp,
+    ScrollDown,
+    SelectRow(u64),
+    SvcStart,
+    SvcStop,
+    SvcConfirmStop,
+    SvcCancelConfirm,
+    SvcRestart,
+    SvcEnableBoot,
+    SvcDisableBoot,
+    SvcLogs,
+    ProcTerm,
+    ProcKillReq,
+    ProcKillConfirm,
+    DockerStart,
+    DockerStop,
+    DockerRestart,
+    DockerLogs,
+    ClearLog,
+}
+
+pub struct DashState {
+    theme: DashTheme,
+    accent: str,
+    button_style: str,
+    win_w: f32,
+    home: str,
+    demo: bool,
+    tab: DashTab,
+    sort_col: SortCol,
+    show_internal: bool,
+    active_only: bool,
+    auto_refresh: bool,
+    query: str,
+    scroll: u64,
+    telemetry: SysTelemetry,
+    services: Vec<ServiceEntry>,
+    procs: Vec<ProcEntry>,
+    docker_installed: bool,
+    dockers: Vec<DockerEntry>,
+    sel_svc_key: str,
+    sel_proc_pid: i64,
+    sel_docker_id: str,
+    confirm_action: str,
+    toast: str,
+    toast_is_ok: bool,
+    job: DashJob,
+}
+
+@derive(Copy)
+priv struct DashStyles {
+    card: ui.StyleId,
+    panel: ui.StyleId,
+    title: ui.StyleId,
+    sub: ui.StyleId,
+    card_h: ui.StyleId,
+    body: ui.StyleId,
+    mono: ui.StyleId,
+    muted: ui.StyleId,
+    badge_ok: ui.StyleId,
+    badge_accent: ui.StyleId,
+    badge_warn: ui.StyleId,
+    badge_err: ui.StyleId,
+    btn_pri: ui.StyleId,
+    btn_ghost: ui.StyleId,
+    btn_act: ui.StyleId,
+    btn_danger: ui.StyleId,
+}
+
+@derive(Copy)
+priv enum DashBtnTone {
+    Ghost,
+    Active,
+    Primary,
+    Danger,
+}
+
+priv fn dash_det_w(win_w: f32) -> f32 {
+    if win_w > 860.0 { win_w - 650.0 - 64.0 } else { 400.0 }
+}
+
+priv fn dash_slot(avail_w: f32, cols: u64, gap: f32) -> f32 {
+    let c_f = if cols > 0u64 { cols.to_f32() } else { 1.0 }
+    let w = (avail_w - (c_f - 1.0) * gap) / c_f
+    if w < 52.0 { 52.0 } else { w }
+}
+
+priv fn dash_approx_w(label: str) -> f32 {
+    let est = label.len().to_f32() * 6.4 + 24.0
+    if est < 40.0 { 40.0 } else if est > 240.0 { 240.0 } else { est }
+}
+
+priv fn od_tone_st(tone: DashBtnTone, st: DashStyles) -> ui.StyleId {
+    match tone {
+        .Primary => st.btn_pri,
+        .Active => st.btn_act,
+        .Danger => st.btn_danger,
+        .Ghost => st.btn_ghost,
+    }
+}
+
+priv fn od_draw_btn(
+    id: str,
+    label: str,
+    w_pt: f32,
+    h_pt: f32,
+    tone: DashBtnTone,
+    fill_std: bool,
+    bs: str,
+    pal: DashPalette,
+    st: DashStyles,
+    move msg: DashMsg,
+    mut v: ui.View<DashMsg>,
+) {
+    if bs == "chamfered" {
+        let is_pri = tone is .Primary
+        let is_act = tone is .Active
+        let is_dng = tone is .Danger
+        let acc = if is_dng { pal.danger } else { pal.accent }
+        let dark_sl = ui.Color.srgb(12u8, 20u8, 36u8, 0.92)
+        let deep_ind = ui.Color.srgb(24u8, 20u8, 58u8, 0.94)
+        let c_left = if is_pri {
+            ui.Color.mix_srgb(dark_sl, acc, 0.44)
+        } else if is_act || is_dng {
+            ui.Color.mix_srgb(dark_sl, acc, 0.34)
+        } else {
+            ui.Color.mix_srgb(pal.panel_bg, acc, 0.06)
+        }
+        let c_right = if is_pri || is_act || is_dng {
+            ui.Color.mix_srgb(deep_ind, acc, 0.10)
+        } else {
+            pal.panel_bg
+        }
+        let c_bdr = if is_pri || is_act || is_dng { acc } else { pal.border }
+        let bw: f32 = if is_pri { 1.7 } else if is_act || is_dng { 1.5 } else { 1.05 }
+        let tc = if is_dng {
+            ui.Color.srgb(255u8, 224u8, 228u8, 1.0)
+        } else if is_pri || is_act {
+            ui.Color.srgb(245u8, 250u8, 255u8, 1.0)
+        } else {
+            pal.text_secondary
+        }
+        let txt_st = v.style(ui.Style {
+            color: .Some(tc),
+            font: ui.Font.sized(10.5, if is_pri || is_act || is_dng { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }),
+        })
+        v.stack(id, ui.Box.row(0.0).with_size(.Fixed(w_pt), .Fixed(h_pt)).with_align(.Center).with_justify(.Center)) { mut v =>
+            v.on_click(move msg)
+            v.canvas_static("${id}_cv", ui.Size { w: w_pt, h: h_pt }, |mut c| {
+                dash_paint_chamfer_poly(mut c, w_pt, h_pt, bw, c_bdr, c_left, c_right)
+            })
+            v.row("${id}_txr", ui.Box.row(0.0).with_size(.Fixed(w_pt), .Fixed(h_pt)).with_align(.Center).with_justify(.Center)) { mut v =>
+                v.text("${id}_lbl", label, txt_st)
+            }
+        }
+    } else if fill_std {
+        v.button_box(id, label, .Fill, .Hug, od_tone_st(tone, st), move msg)
+    } else {
+        v.button_styled(id, label, od_tone_st(tone, st), move msg)
+    }
+}
+
+priv fn od_draw_auto(id: str, label: str, tone: DashBtnTone, bs: str, pal: DashPalette, st: DashStyles, move msg: DashMsg, mut v: ui.View<DashMsg>) {
+    od_draw_btn(id, label, dash_approx_w(label), 28.0, tone, false, bs, pal, st, move msg, mut v)
+}
+
+priv fn od_draw_fill(id: str, label: str, w_pt: f32, tone: DashBtnTone, bs: str, pal: DashPalette, st: DashStyles, move msg: DashMsg, mut v: ui.View<DashMsg>) {
+    od_draw_btn(id, label, w_pt, 29.0, tone, true, bs, pal, st, move msg, mut v)
+}
+
+priv fn make_styles(pal: DashPalette, bs: str, mut v: ui.View<DashMsg>) -> DashStyles {
+    let is_sharp = bs == "square" || bs == "chamfered"
+    let crn: ui.CornerShape = if is_sharp { .Sharp } else { .Rounded }
+    let r_card: f32 = if bs == "square" { 0.0 } else if bs == "chamfered" { 2.0 } else { 10.0 }
+    let r_btn: f32 = if is_sharp { 0.0 } else { 7.0 }
+    DashStyles {
+        card: v.style(ui.Style {
+            bg: .Some(pal.card_bg),
+            border: .Some(pal.border),
+            border_w: 1.0,
+            corners: crn,
+            radius: r_card,
+            pad: ui.Insets.all(10.0),
+        }),
+        panel: v.style(ui.Style {
+            bg: .Some(pal.panel_bg),
+            border: .Some(pal.border),
+            border_w: 1.0,
+            corners: crn,
+            radius: r_card,
+            pad: ui.Insets.all(10.0),
+        }),
+        title: v.style(ui.Style { color: .Some(pal.text_primary), font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD) }),
+        sub: v.style(ui.Style { color: .Some(pal.text_muted), font: ui.Font.sized(10.5, ui.FACE_MEDIUM) }),
+        card_h: v.style(ui.Style { color: .Some(pal.accent), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) }),
+        body: v.style(ui.Style { color: .Some(pal.text_primary), font: ui.Font.sized(11.5, ui.FACE_REGULAR) }),
+        mono: v.style(ui.Style { color: .Some(pal.text_secondary), font: ui.Font.sized(10.5, ui.FACE_MONO) }),
+        muted: v.style(ui.Style { color: .Some(pal.text_muted), font: ui.Font.sized(10.5, ui.FACE_REGULAR) }),
+        badge_ok: v.style(ui.Style { color: .Some(pal.success), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }),
+        badge_accent: v.style(ui.Style { color: .Some(pal.accent), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }),
+        badge_warn: v.style(ui.Style { color: .Some(pal.warning), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }),
+        badge_err: v.style(ui.Style { color: .Some(pal.danger), font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD) }),
+        btn_pri: v.style(ui.Style {
+            bg: .Some(pal.accent),
+            hover_bg: .Some(pal.accent_border),
+            border: .Some(pal.accent),
+            border_w: 1.0,
+            corners: crn,
+            radius: r_btn,
+            pad: ui.Insets.xy(10.0, 5.0),
+            color: .Some(pal.btn_dark),
+            font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD),
+        }),
+        btn_ghost: v.style(ui.Style {
+            bg: .Some(pal.panel_bg),
+            hover_bg: .Some(pal.btn_hover),
+            border: .Some(pal.border),
+            hover_border: .Some(pal.accent_border),
+            border_w: 1.0,
+            corners: crn,
+            radius: r_btn,
+            pad: ui.Insets.xy(9.0, 5.0),
+            color: .Some(pal.text_secondary),
+            font: ui.Font.sized(10.5, ui.FACE_MEDIUM),
+        }),
+        btn_act: v.style(ui.Style {
+            bg: .Some(pal.accent_soft),
+            hover_bg: .Some(pal.accent_soft),
+            border: .Some(pal.accent_border),
+            border_w: 1.0,
+            corners: crn,
+            radius: r_btn,
+            pad: ui.Insets.xy(9.0, 5.0),
+            color: .Some(pal.accent),
+            font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD),
+        }),
+        btn_danger: v.style(ui.Style {
+            bg: .Some(pal.danger_soft),
+            hover_bg: .Some(pal.danger),
+            border: .Some(pal.danger),
+            border_w: 1.0,
+            corners: crn,
+            radius: r_btn,
+            pad: ui.Insets.xy(9.0, 5.0),
+            color: .Some(pal.danger),
+            hover_color: .Some(pal.btn_dark),
+            font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD),
+        }),
+    }
+}
+
+priv fn d_trunc(s: str, max_b: u64) -> str {
+    if s.len() <= max_b {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(if max_b > 2u64 { max_b - 1u64 } else { 1u64 })
+    "${s[0..cut]}…"
+}
+
+priv fn pad_r(s: str, width: u64) -> str {
+    let t = d_trunc(s, width)
+    let out = t
+    while out.len() < width {
+        out = "${out} "
+    }
+    out
+}
+
+pub fn visible_services(s: DashState) -> Vec<u64> {
+    let q = std.text.ascii_lower_str(s.query.trim())
+    let out: Vec<u64> = []
+    for i in 0..s.services.len() {
+        let sv = s.services[i]
+        if sv.internal && !s.show_internal { continue }
+        if s.active_only && !sv.running { continue }
+        if !q.is_empty() {
+            let nl = std.text.ascii_lower_str(sv.name)
+            let ol = std.text.ascii_lower_str(sv.origin)
+            if !nl.contains(q) && !ol.contains(q) { continue }
+        }
+        out.push(i)
+    }
+    // Simple insertion sort by chosen column
+    let n = out.len()
+    for i in 1..n {
+        let key_idx = out[i]
+        let j = i
+        while j > 0u64 {
+            let prev = out[j - 1u64]
+            let swap = match s.sort_col {
+                .Cpu => s.services[key_idx].cpu_x10 > s.services[prev].cpu_x10,
+                .Ram => s.services[key_idx].ram_kb > s.services[prev].ram_kb,
+                .Status => (s.services[key_idx].running && !s.services[prev].running),
+                .Name => s.services[key_idx].name < s.services[prev].name,
+            }
+            if swap {
+                out[j] = prev
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        out[j] = key_idx
+    }
+    out
+}
+
+pub fn visible_procs(s: DashState) -> Vec<u64> {
+    let q = std.text.ascii_lower_str(s.query.trim())
+    let out: Vec<u64> = []
+    for i in 0..s.procs.len() {
+        let pr = s.procs[i]
+        if !q.is_empty() {
+            let cl = std.text.ascii_lower_str(pr.comm)
+            let ul = std.text.ascii_lower_str(pr.user)
+            let al = std.text.ascii_lower_str(pr.cmd)
+            if !cl.contains(q) && !ul.contains(q) && !al.contains(q) { continue }
+        }
+        out.push(i)
+    }
+    let n = out.len()
+    for i in 1..n {
+        let key_idx = out[i]
+        let j = i
+        while j > 0u64 {
+            let prev = out[j - 1u64]
+            let swap = match s.sort_col {
+                .Ram => s.procs[key_idx].ram_kb > s.procs[prev].ram_kb,
+                .Name => s.procs[key_idx].comm < s.procs[prev].comm,
+                _ => s.procs[key_idx].cpu_x10 > s.procs[prev].cpu_x10,
+            }
+            if swap {
+                out[j] = prev
+                j -= 1u64
+            } else {
+                break
+            }
+        }
+        out[j] = key_idx
+    }
+    out
+}
+
+pub fn visible_dockers(s: DashState) -> Vec<u64> {
+    let q = std.text.ascii_lower_str(s.query.trim())
+    let out: Vec<u64> = []
+    for i in 0..s.dockers.len() {
+        let dk = s.dockers[i]
+        if !q.is_empty() {
+            let nl = std.text.ascii_lower_str(dk.name)
+            let il = std.text.ascii_lower_str(dk.image)
+            if !nl.contains(q) && !il.contains(q) { continue }
+        }
+        out.push(i)
+    }
+    out
+}
+
+pub fn find_selected_svc(s: DashState) -> Option<u64> {
+    for i in 0..s.services.len() {
+        if s.services[i].key == s.sel_svc_key { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_selected_proc(s: DashState) -> Option<u64> {
+    for i in 0..s.procs.len() {
+        if s.procs[i].pid == s.sel_proc_pid { return .Some(i) }
+    }
+    .None
+}
+
+pub fn find_selected_docker(s: DashState) -> Option<u64> {
+    for i in 0..s.dockers.len() {
+        if s.dockers[i].id == s.sel_docker_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn draw_orion_dash(s: DashState, mut v: ui.View<DashMsg>) {
+    let pal = dash_palette_with_accent(s.theme, s.accent)
+    let bs = s.button_style
+    let st = make_styles(pal, bs, mut v)
+    let is_sharp = bs == "square" || bs == "chamfered"
+    let crn: ui.CornerShape = if is_sharp { .Sharp } else { .Rounded }
+    let r_btn: f32 = if is_sharp { 0.0 } else { 7.0 }
+    let r_box: f32 = if bs == "square" { 0.0 } else if bs == "chamfered" { 2.0 } else { 8.0 }
+    let det_w = dash_det_w(s.win_w)
+    let w2 = dash_slot(det_w, 2u64, 6.0)
+    let w3 = dash_slot(det_w, 3u64, 5.0)
+    let w4 = dash_slot(det_w, 4u64, 5.0)
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg), pad: ui.Insets.all(12.0) })
+    let row_idle = v.style(ui.Style {
+        bg: .Some(pal.row_bg),
+        hover_bg: .Some(pal.btn_hover),
+        border: .Some(pal.border),
+        border_w: 1.0,
+        corners: crn,
+        radius: r_btn,
+        pad: ui.Insets.xy(9.0, 5.0),
+        color: .Some(pal.text_primary),
+        font: ui.Font.sized(10.5, ui.FACE_MONO),
+    })
+    let row_sel = v.style(ui.Style {
+        bg: .Some(pal.accent_soft),
+        hover_bg: .Some(pal.accent_soft),
+        border: .Some(pal.accent_border),
+        border_w: 1.0,
+        corners: crn,
+        radius: r_btn,
+        pad: ui.Insets.xy(9.0, 5.0),
+        color: .Some(pal.accent),
+        font: ui.Font.sized(10.5, ui.FACE_MONO),
+    })
+    let toast_ok = v.style(ui.Style {
+        bg: .Some(pal.success_soft),
+        border: .Some(pal.success),
+        border_w: 1.0,
+        corners: crn,
+        radius: r_btn,
+        pad: ui.Insets.xy(10.0, 5.0),
+    })
+    let toast_err = v.style(ui.Style {
+        bg: .Some(pal.danger_soft),
+        border: .Some(pal.danger),
+        border_w: 1.0,
+        corners: crn,
+        radius: r_btn,
+        pad: ui.Insets.xy(10.0, 5.0),
+    })
+    let danger_box = v.style(ui.Style {
+        bg: .Some(pal.danger_soft),
+        border: .Some(pal.danger),
+        border_w: 1.0,
+        corners: crn,
+        radius: r_box,
+        pad: ui.Insets.all(9.0),
+    })
+    let search_st = v.style(ui.Style {
+        bg: .Some(pal.panel_bg),
+        border: .Some(pal.accent_border),
+        border_w: 1.0,
+        corners: crn,
+        radius: r_btn,
+        pad: ui.Insets.xy(10.0, 5.0),
+        color: .Some(pal.text_primary),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR),
+    })
+    let track_st = v.style(ui.Style {
+        bg: .Some(pal.panel_bg),
+        border: .Some(pal.border),
+        border_w: 1.0,
+        corners: crn,
+        radius: if is_sharp { 0.0 } else { 4.0 },
+        pad: ui.Insets.all(1.0),
+    })
+    let thumb_st = v.style(ui.Style { bg: .Some(pal.accent), corners: crn, radius: if is_sharp { 0.0 } else { 3.0 } })
+
+    v.col("dash_root", ui.Box.col(8.0).with_size(.Fill, .Fill).with_style(root_st)) { mut v =>
+        // Top Header + Controls
+        v.row("dash_hdr", ui.Box.row(8.0).with_size(.Fill, .Hug).with_align(.Center).with_justify(.SpaceBetween)) { mut v =>
+            v.col("hdr_l", ui.Box.col(1.0).with_size(.Fill, .Hug)) { mut v =>
+                v.text("hdr_t", "◈ Orion Service Dashboard", st.title)
+                v.text("hdr_s", "v${ORION_DASH_VERSION} · 100% Blood + Vulkan · SysVinit, Daemons Zenith, Processos & Docker", st.sub)
+            }
+            v.row("hdr_r", ui.Box.row(6.0).with_size(.Hug, .Hug)) { mut v =>
+                od_draw_auto("b_auto", if s.auto_refresh { "● Auto 3s" } else { "○ Auto OFF" }, if s.auto_refresh { .Active } else { .Ghost }, bs, pal, st, DashMsg.ToggleAutoRefresh, mut v)
+                od_draw_auto("b_ref", "↻ Atualizar", .Primary, bs, pal, st, DashMsg.RefreshNow, mut v)
+            }
+        }
+
+        // Global Hardware Telemetry Strip (4 KPI Cards)
+        v.row("tele_strip", ui.Box.row(8.0).with_size(.Fill, .Hug)) { mut v =>
+            v.col("t_cpu", ui.Box.col(2.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                v.text("tc_h", "◆ CPU · ${s.telemetry.cpu_cores}", st.card_h)
+                v.text("tc_v", s.telemetry.cpu_pct, st.badge_ok)
+                v.text("tc_l", "Load: ${s.telemetry.load_avg}", st.muted)
+            }
+            v.col("t_ram", ui.Box.col(2.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                v.text("tr_h", "◆ Memória RAM", st.card_h)
+                v.text("tr_v", s.telemetry.ram_label, st.body)
+                v.text("tr_s", "Swap: ${s.telemetry.swap_label}", st.muted)
+            }
+            v.col("t_dsk", ui.Box.col(2.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                v.text("td_h", "◆ Disco Raiz (/)", st.card_h)
+                v.text("td_v", s.telemetry.disk_label, st.body)
+                v.text("td_s", "Sistema de arquivos ativo", st.muted)
+            }
+            v.col("t_up", ui.Box.col(2.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                v.text("tu_h", "◆ Uptime & Processos", st.card_h)
+                v.text("tu_v", "${s.telemetry.uptime_label} · ${s.telemetry.proc_count} procs", st.body)
+                v.text("tu_s", "Serviços: ${s.services.len()} · Docker: ${s.dockers.len()}", st.muted)
+            }
+        }
+
+        // Toast notification
+        if !s.toast.is_empty() {
+            v.row("d_toast", ui.Box.row(8.0).with_size(.Fill, .Hug).with_style(if s.toast_is_ok { toast_ok } else { toast_err })) { mut v =>
+                v.text("d_toast_t", s.toast, if s.toast_is_ok { st.badge_ok } else { st.badge_err })
+            }
+        }
+
+        // Tabs + Filter + Sort Bar
+        v.row("tab_bar", ui.Box.row(6.0).with_size(.Fill, .Hug).with_align(.Center)) { mut v =>
+            od_draw_auto("tab_svc", "⚙ Serviços (${s.services.len()})", if s.tab is .Services { .Primary } else { .Ghost }, bs, pal, st, DashMsg.GoTab(.Services), mut v)
+            od_draw_auto("tab_prc", "⊞ Processos (${s.procs.len()})", if s.tab is .Processes { .Primary } else { .Ghost }, bs, pal, st, DashMsg.GoTab(.Processes), mut v)
+            od_draw_auto("tab_dck", "◈ Docker (${s.dockers.len()})", if s.tab is .Docker { .Primary } else { .Ghost }, bs, pal, st, DashMsg.GoTab(.Docker), mut v)
+            let q_disp = if s.query.is_empty() { "Filtrar (digite para buscar)…" } else { "Busca: ${s.query}|" }
+            v.row("q_box", ui.Box.row(0.0).with_size(.Fill, .Hug).with_style(search_st)) { mut v =>
+                v.text("q_txt", q_disp, if s.query.is_empty() { st.muted } else { st.body })
+            }
+            if s.tab is .Services {
+                od_draw_auto("f_act", if s.active_only { "✓ Só Ativos" } else { "Todos" }, if s.active_only { .Active } else { .Ghost }, bs, pal, st, DashMsg.ToggleActiveOnly, mut v)
+                od_draw_auto("f_int", if s.show_internal { "✓ Internos" } else { "Internos" }, if s.show_internal { .Active } else { .Ghost }, bs, pal, st, DashMsg.ToggleShowInternal, mut v)
+            }
+            od_draw_auto("s_nm", "Nome", if s.sort_col is .Name { .Active } else { .Ghost }, bs, pal, st, DashMsg.SortBy(.Name), mut v)
+            od_draw_auto("s_cp", "CPU", if s.sort_col is .Cpu { .Active } else { .Ghost }, bs, pal, st, DashMsg.SortBy(.Cpu), mut v)
+            od_draw_auto("s_rm", "RAM", if s.sort_col is .Ram { .Active } else { .Ghost }, bs, pal, st, DashMsg.SortBy(.Ram), mut v)
+        }
+
+        // Main Split Area: Left Table List + Right Detail/Actions/Console
+        v.row("dash_mid", ui.Box.row(10.0).with_size(.Fill, .Fill)) { mut v =>
+            // Left Table Panel
+            let total_vis: u64 = match s.tab {
+                .Services => visible_services(s).len(),
+                .Processes => visible_procs(s).len(),
+                .Docker => visible_dockers(s).len(),
+            }
+            let max_off = if total_vis > DASH_PAGE_SIZE { total_vis - DASH_PAGE_SIZE } else { 0u64 }
+            let off = if s.scroll > max_off { max_off } else { s.scroll }
+
+            v.col("tbl_panel", ui.Box.col(5.0).with_size(.Fixed(650.0), .Fill).with_style(st.panel)) { mut v =>
+                v.row("tbl_top", ui.Box.row(6.0).with_size(.Fill, .Hug).with_align(.Center).with_justify(.SpaceBetween)) { mut v =>
+                    let end_n = if off + DASH_PAGE_SIZE < total_vis { off + DASH_PAGE_SIZE } else { total_vis }
+                    let cnt_s = if total_vis == 0u64 { "0 itens" } else { "Exibindo ${off + 1u64}–${end_n} de ${total_vis}" }
+                    let col_hdr = match s.tab {
+                        .Services => "  SERVIÇO             ORIGEM         STATUS      BOOT     CPU     RAM",
+                        .Processes => "  PID    PROCESSO           USUÁRIO    CPU     RAM        TEMPO",
+                        .Docker => "  CONTAINER           IMAGEM              ESTADO      CPU     MEM",
+                    }
+                    v.text("tbl_ch", col_hdr, st.mono)
+                    v.row("tbl_nav", ui.Box.row(4.0).with_size(.Hug, .Hug).with_align(.Center)) { mut v =>
+                        v.text("tbl_cnt", cnt_s, st.muted)
+                        od_draw_btn("scr_u", "▲", 32.0, 26.0, .Ghost, false, bs, pal, st, DashMsg.ScrollUp, mut v)
+                        od_draw_btn("scr_d", "▼", 32.0, 26.0, .Ghost, false, bs, pal, st, DashMsg.ScrollDown, mut v)
+                    }
+                }
+                v.row("tbl_body", ui.Box.row(5.0).with_size(.Fill, .Fill)) { mut v =>
+                    v.col("tbl_rows", ui.Box.col(4.0).with_size(.Fill, .Fill)) { mut v =>
+                        if total_vis == 0u64 {
+                            let empty_msg = match s.tab {
+                                .Docker => if s.docker_installed { "Nenhum container Docker encontrado." } else { "Docker não está instalado ou daemon parado." },
+                                _ => "Nenhum item corresponde ao filtro atual.",
+                            }
+                            v.text("tbl_emp", empty_msg, st.muted)
+                        } else {
+                            let end_i = if off + DASH_PAGE_SIZE < total_vis { off + DASH_PAGE_SIZE } else { total_vis }
+                            match s.tab {
+                                .Services => {
+                                    let vis = visible_services(s)
+                                    for vi in off..end_i {
+                                        let sv = s.services[vis[vi]]
+                                        let is_sel = sv.key == s.sel_svc_key
+                                        let dot = if sv.running { "●" } else { "○" }
+                                        let line = "${dot} ${pad_r(sv.name, 19u64)} ${pad_r(sv.origin, 14u64)} ${pad_r(sv.status_label, 11u64)} ${pad_r(sv.boot_label, 8u64)} ${pad_r(sv.cpu_label, 7u64)} ${sv.ram_label}"
+                                        v.button_box("row_${vi}", line, .Fill, .Hug, if is_sel { row_sel } else { row_idle }, DashMsg.SelectRow(vi))
+                                    }
+                                },
+                                .Processes => {
+                                    let vis = visible_procs(s)
+                                    for vi in off..end_i {
+                                        let pr = s.procs[vis[vi]]
+                                        let is_sel = pr.pid == s.sel_proc_pid
+                                        let line = "● ${pad_r("${pr.pid}", 6u64)} ${pad_r(pr.comm, 18u64)} ${pad_r(pr.user, 10u64)} ${pad_r(pr.cpu_label, 7u64)} ${pad_r(pr.ram_label, 10u64)} ${pr.etime}"
+                                        v.button_box("row_${vi}", line, .Fill, .Hug, if is_sel { row_sel } else { row_idle }, DashMsg.SelectRow(vi))
+                                    }
+                                },
+                                .Docker => {
+                                    let vis = visible_dockers(s)
+                                    for vi in off..end_i {
+                                        let dk = s.dockers[vis[vi]]
+                                        let is_sel = dk.id == s.sel_docker_id
+                                        let dot = if dk.running { "●" } else { "○" }
+                                        let line = "${dot} ${pad_r(dk.name, 19u64)} ${pad_r(dk.image, 19u64)} ${pad_r(dk.state, 11u64)} ${pad_r(dk.cpu_label, 7u64)} ${dk.mem_label}"
+                                        v.button_box("row_${vi}", line, .Fill, .Hug, if is_sel { row_sel } else { row_idle }, DashMsg.SelectRow(vi))
+                                    }
+                                },
+                            }
+                        }
+                    }
+                    if total_vis > DASH_PAGE_SIZE {
+                        let track_h = 330.0
+                        let ratio = DASH_PAGE_SIZE.to_f32() / total_vis.to_f32()
+                        let thumb_h = if ratio * track_h < 28.0 { 28.0 } else { ratio * track_h }
+                        let top_pad = if max_off > 0u64 { (off.to_f32() / max_off.to_f32()) * (track_h - thumb_h) } else { 0.0 }
+                        v.col("tbl_sb", ui.Box.col(0.0).with_size(.Fixed(8.0), .Fill).with_style(track_st)) { mut v =>
+                            if top_pad > 1.0 {
+                                v.col("sb_sp", ui.Box.col(0.0).with_size(.Fill, .Fixed(top_pad))) { mut _v => }
+                            }
+                            v.col("sb_th", ui.Box.col(0.0).with_size(.Fill, .Fixed(thumb_h)).with_style(thumb_st)) { mut _v => }
+                        }
+                    }
+                }
+            }
+
+            // Right Detail, Actions & Console Column
+            v.col("det_col", ui.Box.col(8.0).with_size(.Fill, .Fill)) { mut v =>
+                match s.tab {
+                    .Services => {
+                        if find_selected_svc(s) is .Some(si) {
+                            let sv = s.services[si]
+                            v.col("svc_card", ui.Box.col(5.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                                v.row("sc_top", ui.Box.row(6.0).with_size(.Fill, .Hug).with_justify(.SpaceBetween)) { mut v =>
+                                    v.text("sc_n", "⚙ ${sv.name}", st.card_h)
+                                    v.text("sc_s", sv.status_label, if sv.running { st.badge_ok } else { st.badge_warn })
+                                }
+                                v.text("sc_o", "Origem: ${sv.origin} · Boot: ${sv.boot_label}", st.body)
+                                let pid_s = if sv.pid > 0i64 { "${sv.pid}" } else { "—" }
+                                v.text("sc_m", "PID: ${pid_s} · CPU: ${sv.cpu_label} · RAM: ${sv.ram_label} · Uptime: ${sv.uptime_label}", st.mono)
+                                if sv.controllable {
+                                    v.row("sc_a1", ui.Box.row(5.0).with_size(.Fill, .Hug)) { mut v =>
+                                        od_draw_fill("s_st", "▸ Iniciar", w3, .Primary, bs, pal, st, DashMsg.SvcStart, mut v)
+                                        od_draw_fill("s_rs", "↻ Reiniciar", w3, .Active, bs, pal, st, DashMsg.SvcRestart, mut v)
+                                        od_draw_fill("s_sp", "✕ Parar", w3, .Danger, bs, pal, st, DashMsg.SvcStop, mut v)
+                                    }
+                                    v.row("sc_a2", ui.Box.row(5.0).with_size(.Fill, .Hug)) { mut v =>
+                                        od_draw_fill("s_en", "✓ Boot ON", w3, .Ghost, bs, pal, st, DashMsg.SvcEnableBoot, mut v)
+                                        od_draw_fill("s_ds", "○ Boot OFF", w3, .Ghost, bs, pal, st, DashMsg.SvcDisableBoot, mut v)
+                                        od_draw_fill("s_lg", "≡ Logs", w3, .Ghost, bs, pal, st, DashMsg.SvcLogs, mut v)
+                                    }
+                                } else {
+                                    v.text("sc_nc", "Daemon monitorado de sessão/sistema (controle via sessão Zenith).", st.muted)
+                                }
+                            }
+                            if s.confirm_action == "stop_svc" {
+                                v.col("cf_box", ui.Box.col(5.0).with_size(.Fill, .Hug).with_style(danger_box)) { mut v =>
+                                    v.text("cf_h", "⚠ Serviço crítico: parar '${sv.name}' pode afetar a sessão!", st.badge_err)
+                                    v.row("cf_b", ui.Box.row(6.0).with_size(.Fill, .Hug)) { mut v =>
+                                        od_draw_fill("cf_y", "✕ Confirmar Parada", w2, .Danger, bs, pal, st, DashMsg.SvcConfirmStop, mut v)
+                                        od_draw_fill("cf_n", "Cancelar", w2, .Ghost, bs, pal, st, DashMsg.SvcCancelConfirm, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    .Processes => {
+                        if find_selected_proc(s) is .Some(pi) {
+                            let pr = s.procs[pi]
+                            v.col("prc_card", ui.Box.col(5.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                                v.row("pc_top", ui.Box.row(6.0).with_size(.Fill, .Hug).with_justify(.SpaceBetween)) { mut v =>
+                                    v.text("pc_n", "⊞ ${pr.comm} (PID ${pr.pid})", st.card_h)
+                                    v.text("pc_u", pr.user, st.badge_accent)
+                                }
+                                v.text("pc_m", "CPU: ${pr.cpu_label} · RAM: ${pr.ram_label} · Threads: ${pr.threads} · Tempo: ${pr.etime}", st.mono)
+                                v.text("pc_c", "Cmd: ${d_trunc(pr.cmd, 56u64)}", st.muted)
+                                v.row("pc_a1", ui.Box.row(6.0).with_size(.Fill, .Hug)) { mut v =>
+                                    od_draw_fill("p_tm", "○ Encerrar (SIGTERM)", w2, .Active, bs, pal, st, DashMsg.ProcTerm, mut v)
+                                    od_draw_fill("p_kl", "✕ Forçar (SIGKILL)", w2, .Danger, bs, pal, st, DashMsg.ProcKillReq, mut v)
+                                }
+                            }
+                            if s.confirm_action == "kill_proc" {
+                                v.col("cf_p", ui.Box.col(5.0).with_size(.Fill, .Hug).with_style(danger_box)) { mut v =>
+                                    v.text("cfp_h", "⚠ Forçar término (SIGKILL) do PID ${pr.pid} (${pr.comm})?", st.badge_err)
+                                    v.row("cfp_b", ui.Box.row(6.0).with_size(.Fill, .Hug)) { mut v =>
+                                        od_draw_fill("cfp_y", "✕ Sim, SIGKILL", w2, .Danger, bs, pal, st, DashMsg.ProcKillConfirm, mut v)
+                                        od_draw_fill("cfp_n", "Cancelar", w2, .Ghost, bs, pal, st, DashMsg.SvcCancelConfirm, mut v)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    .Docker => {
+                        if find_selected_docker(s) is .Some(di) {
+                            let dk = s.dockers[di]
+                            v.col("dck_card", ui.Box.col(5.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                                v.row("dc_top", ui.Box.row(6.0).with_size(.Fill, .Hug).with_justify(.SpaceBetween)) { mut v =>
+                                    v.text("dc_n", "◈ ${dk.name}", st.card_h)
+                                    v.text("dc_s", dk.state, if dk.running { st.badge_ok } else { st.badge_warn })
+                                }
+                                v.text("dc_i", "Imagem: ${dk.image} · ID: ${dk.id}", st.mono)
+                                v.text("dc_m", "Status: ${dk.status} · CPU: ${dk.cpu_label} · MEM: ${dk.mem_label} · Net: ${dk.net_label}", st.mono)
+                                v.row("dc_a1", ui.Box.row(5.0).with_size(.Fill, .Hug)) { mut v =>
+                                    od_draw_fill("d_st", "▸ Iniciar", w4, .Primary, bs, pal, st, DashMsg.DockerStart, mut v)
+                                    od_draw_fill("d_rs", "↻ Reiniciar", w4, .Active, bs, pal, st, DashMsg.DockerRestart, mut v)
+                                    od_draw_fill("d_sp", "✕ Parar", w4, .Danger, bs, pal, st, DashMsg.DockerStop, mut v)
+                                    od_draw_fill("d_lg", "≡ Logs", w4, .Ghost, bs, pal, st, DashMsg.DockerLogs, mut v)
+                                }
+                            }
+                        } else {
+                            v.col("dck_emp", ui.Box.col(4.0).with_size(.Fill, .Hug).with_style(st.card)) { mut v =>
+                                v.text("de_h", "◈ Containers Docker", st.card_h)
+                                v.text("de_b", "Selecione um container à esquerda para iniciar, parar, reiniciar ou ler logs.", st.muted)
+                            }
+                        }
+                    },
+                }
+
+                // Live Console Output
+                v.col("log_card", ui.Box.col(4.0).with_size(.Fill, .Fill).with_style(st.panel)) { mut v =>
+                    v.row("lg_top", ui.Box.row(6.0).with_size(.Fill, .Hug).with_align(.Center).with_justify(.SpaceBetween)) { mut v =>
+                        let lg_h = if s.job.active {
+                            "● Executando: ${s.job.title}..."
+                        } else if s.job.lines.len() == 0u64 {
+                            "Console orion-service-ctl / Logs"
+                        } else if s.job.last_rc == 0i64 {
+                            "✓ Concluído: ${s.job.title}"
+                        } else {
+                            "✕ Erro (código ${s.job.last_rc}): ${s.job.title}"
+                        }
+                        let lg_st = if s.job.active { st.badge_accent } else if s.job.lines.len() == 0u64 { st.muted } else if s.job.last_rc == 0i64 { st.badge_ok } else { st.badge_err }
+                        v.text("lg_h", lg_h, lg_st)
+                        if s.job.lines.len() > 0u64 && !s.job.active {
+                            od_draw_auto("lg_clr", "Limpar", .Ghost, bs, pal, st, DashMsg.ClearLog, mut v)
+                        }
+                    }
+                    if s.job.lines.len() == 0u64 {
+                        v.text("lg_ph", "Saída de ações (start/stop/restart/boot/logs) via Polkit aparecerá aqui.", st.muted)
+                    } else {
+                        let start_l = if s.job.lines.len() > 10u64 { s.job.lines.len() - 10u64 } else { 0u64 }
+                        for li in start_l..s.job.lines.len() {
+                            v.text("l_${li}", d_trunc(s.job.lines[li], 66u64), st.mono)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

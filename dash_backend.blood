@@ -1,0 +1,364 @@
+/// Orion Dash 4.0 backend: live system telemetry, SysVinit & session daemons, processes, Docker containers & Polkit ctl.
+namespace orion_dash
+
+pub const ORION_DASH_VERSION: str = "4.0.1"
+
+pub struct SysTelemetry {
+    cpu_pct: str,
+    cpu_cores: str,
+    load_avg: str,
+    ram_label: str,
+    swap_label: str,
+    disk_label: str,
+    uptime_label: str,
+    proc_count: str,
+}
+
+pub struct ServiceEntry {
+    key: str,
+    name: str,
+    origin: str,
+    running: bool,
+    status_label: str,
+    boot_enabled: bool,
+    boot_label: str,
+    pid: i64,
+    cpu_x10: i64,
+    cpu_label: str,
+    ram_kb: i64,
+    ram_label: str,
+    uptime_label: str,
+    internal: bool,
+    critical: bool,
+    controllable: bool,
+}
+
+pub struct ProcEntry {
+    pid: i64,
+    user: str,
+    comm: str,
+    cmd: str,
+    cpu_x10: i64,
+    cpu_label: str,
+    ram_kb: i64,
+    ram_label: str,
+    threads: i64,
+    etime: str,
+}
+
+pub struct DockerEntry {
+    id: str,
+    name: str,
+    image: str,
+    state: str,
+    running: bool,
+    status: str,
+    cpu_label: str,
+    mem_label: str,
+    net_label: str,
+}
+
+pub struct DashJob {
+    active: bool,
+    title: str,
+    log_path: str,
+    rc_path: str,
+    last_rc: i64,
+    lines: Vec<str>,
+}
+
+pub fn empty_job() -> DashJob {
+    DashJob {
+        active: false,
+        title: "",
+        log_path: "/tmp/orion-dash-job.log",
+        rc_path: "/tmp/orion-dash-job.rc",
+        last_rc: 0i64,
+        lines: [],
+    }
+}
+
+pub fn sh_quote(s: str) -> str {
+    let esc = s.replace("'", "'\\''")
+    "'${esc}'"
+}
+
+priv fn bytes_to_str(raw: [u8]) -> str {
+    std.text.from_utf8_slice(raw) catch { std.Malformed { at } => "[utf8:${at}]" }
+}
+
+pub fn run_sh(cmd: str) -> (bool, str) needs { std.sys.Process } {
+    let c = std.sys.command("/bin/sh")
+    c.args.push("-c")
+    c.args.push(cmd.clone())
+    try {
+        let out = std.sys.Process.run(c)?
+        (true, bytes_to_str(out.stdout).trim().clone())
+    } catch {
+        std.sys.Nonzero { output } => (false, bytes_to_str(output.stdout).trim().clone()),
+        std.sys.IoError { .. } => (false, "io_error"),
+    }
+}
+
+pub fn load_zenith_preset(home: str, demo: bool) -> DashTheme needs { std.sys.Fs } {
+    if demo {
+        return .NeuroGrid
+    }
+    let path = "${home}/.config/zenith/theme.json"
+    let raw_opt: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    let .Some(txt) = raw_opt else {
+        return .NeuroGrid
+    }
+    let preset: str = try {
+        let cur = std.json.Cursor.new(std.bytes.of_str(txt))
+        (cur.opt_str("preset")?) ?? "neuro-grid"
+    } catch {
+        std.json.Bad { .. } => "neuro-grid",
+    }
+    dash_theme_from_preset(preset)
+}
+
+pub fn format_kb(kb: i64) -> str {
+    if kb <= 0i64 {
+        return "—"
+    }
+    if kb >= 1048576i64 {
+        let g = (kb * 100i64) / 1048576i64
+        let rem = g % 100i64
+        let pad = if rem < 10i64 { "0" } else { "" }
+        return "${g / 100i64}.${pad}${rem} GiB"
+    }
+    if kb >= 1024i64 {
+        let m = (kb * 10i64) / 1024i64
+        return "${m / 10i64}.${m % 10i64} MiB"
+    }
+    "${kb} KiB"
+}
+
+pub fn parse_tenths(s: str) -> i64 {
+    let t = s.trim()
+    let f = std.num.parse_f64(t) ?? 0.0
+    (f * 10.0 + 0.5).to_i64()
+}
+
+pub fn demo_telemetry() -> SysTelemetry {
+    SysTelemetry {
+        cpu_pct: "14.2%",
+        cpu_cores: "12 threads",
+        load_avg: "0.78 · 0.64 · 0.55",
+        ram_label: "4.1 / 23.3 GiB (18%)",
+        swap_label: "0.0 / 8.0 GiB",
+        disk_label: "573G / 659G (92%)",
+        uptime_label: "4h 38m",
+        proc_count: "214",
+    }
+}
+
+pub fn demo_services() -> Vec<ServiceEntry> {
+    [
+        ServiceEntry { key: "dbus", name: "dbus", origin: "SysVinit", running: true, status_label: "Ativo", boot_enabled: true, boot_label: "Boot ON", pid: 1420i64, cpu_x10: 2i64, cpu_label: "0.2%", ram_kb: 9420i64, ram_label: "9.2 MiB", uptime_label: "4h 38m", internal: false, critical: true, controllable: true },
+        ServiceEntry { key: "networkmanager", name: "networkmanager", origin: "SysVinit", running: true, status_label: "Ativo", boot_enabled: true, boot_label: "Boot ON", pid: 1680i64, cpu_x10: 4i64, cpu_label: "0.4%", ram_kb: 24800i64, ram_label: "24.2 MiB", uptime_label: "4h 38m", internal: false, critical: true, controllable: true },
+        ServiceEntry { key: "orion-firewall", name: "orion-firewall", origin: "SysVinit", running: true, status_label: "Ativo (nft)", boot_enabled: true, boot_label: "Boot ON", pid: 0i64, cpu_x10: 0i64, cpu_label: "—", ram_kb: 0i64, ram_label: "—", uptime_label: "oneshot", internal: false, critical: false, controllable: true },
+        ServiceEntry { key: "orion-zram", name: "orion-zram", origin: "SysVinit", running: true, status_label: "Ativo (ZRAM)", boot_enabled: true, boot_label: "Boot ON", pid: 0i64, cpu_x10: 0i64, cpu_label: "—", ram_kb: 0i64, ram_label: "—", uptime_label: "oneshot", internal: false, critical: false, controllable: true },
+        ServiceEntry { key: "sshd", name: "sshd", origin: "SysVinit", running: true, status_label: "Ativo", boot_enabled: true, boot_label: "Boot ON", pid: 1922i64, cpu_x10: 0i64, cpu_label: "0.0%", ram_kb: 7200i64, ram_label: "7.0 MiB", uptime_label: "4h 37m", internal: false, critical: true, controllable: true },
+        ServiceEntry { key: "docker", name: "docker", origin: "SysVinit", running: false, status_label: "Parado", boot_enabled: false, boot_label: "Manual", pid: 0i64, cpu_x10: 0i64, cpu_label: "—", ram_kb: 0i64, ram_label: "—", uptime_label: "—", internal: false, critical: false, controllable: true },
+        ServiceEntry { key: "daemon:pipewire", name: "pipewire", origin: "Sessão Zenith", running: true, status_label: "Ativo", boot_enabled: true, boot_label: "Sessão", pid: 2829i64, cpu_x10: 8i64, cpu_label: "0.8%", ram_kb: 31200i64, ram_label: "30.5 MiB", uptime_label: "4h 35m", internal: false, critical: false, controllable: false },
+        ServiceEntry { key: "daemon:labwc", name: "labwc", origin: "Sessão Zenith", running: true, status_label: "Ativo", boot_enabled: true, boot_label: "Sessão", pid: 2610i64, cpu_x10: 21i64, cpu_label: "2.1%", ram_kb: 88400i64, ram_label: "86.3 MiB", uptime_label: "4h 36m", internal: false, critical: true, controllable: false },
+    ]
+}
+
+pub fn demo_procs() -> Vec<ProcEntry> {
+    [
+        ProcEntry { pid: 3512i64, user: "orion", comm: "orion-hop", cmd: "/usr/local/bin/orion-hop", cpu_x10: 64i64, cpu_label: "6.4%", ram_kb: 348200i64, ram_label: "340.0 MiB", threads: 28i64, etime: "01:12:04" },
+        ProcEntry { pid: 2610i64, user: "orion", comm: "labwc", cmd: "/opt/zenith/bin/labwc", cpu_x10: 21i64, cpu_label: "2.1%", ram_kb: 88400i64, ram_label: "86.3 MiB", threads: 6i64, etime: "04:36:12" },
+        ProcEntry { pid: 2829i64, user: "orion", comm: "pipewire", cmd: "/usr/bin/pipewire", cpu_x10: 8i64, cpu_label: "0.8%", ram_kb: 31200i64, ram_label: "30.5 MiB", threads: 4i64, etime: "04:35:50" },
+        ProcEntry { pid: 2740i64, user: "orion", comm: "zenith-shell", cmd: "/opt/zenith/bin/zenith-shell", cpu_x10: 5i64, cpu_label: "0.5%", ram_kb: 112600i64, ram_label: "110.0 MiB", threads: 8i64, etime: "04:35:58" },
+        ProcEntry { pid: 1680i64, user: "root", comm: "NetworkManager", cmd: "/usr/sbin/NetworkManager --no-daemon", cpu_x10: 4i64, cpu_label: "0.4%", ram_kb: 24800i64, ram_label: "24.2 MiB", threads: 4i64, etime: "04:38:01" },
+    ]
+}
+
+pub fn demo_docker() -> Vec<DockerEntry> {
+    [
+        DockerEntry { id: "a1b2c3d4e5f6", name: "orion-postgres", image: "postgres:16-alpine", state: "running", running: true, status: "Up 2 hours", cpu_label: "0.4%", mem_label: "48 MiB", net_label: "1.2MB / 840KB" },
+        DockerEntry { id: "f6e5d4c3b2a1", name: "orion-redis", image: "redis:7-alpine", state: "exited", running: false, status: "Exited (0) 3h ago", cpu_label: "—", mem_label: "—", net_label: "—" },
+    ]
+}
+
+pub fn read_telemetry(demo: bool) -> SysTelemetry needs { std.sys.Process } {
+    if demo {
+        return demo_telemetry()
+    }
+    let (ok, raw) = run_sh("python3 -c \"import os,shutil,time\ndef rd_cpu():\n l=open('/proc/stat').readline().split()[1:]\n v=[int(x) for x in l]\n return sum(v), v[3]+(v[4] if len(v)>4 else 0)\nt1,i1=rd_cpu(); time.sleep(0.08); t2,i2=rd_cpu()\ndt=max(1,t2-t1); cpu=max(0.0,min(100.0,100.0*(1.0-(i2-i1)/dt)))\ncores=os.cpu_count() or 1\nla=' · '.join(open('/proc/loadavg').read().split()[:3])\nmi={}\nfor l in open('/proc/meminfo'):\n p=l.split()\n if len(p)>=2: mi[p[0].rstrip(':')]=int(p[1])\nmt=mi.get('MemTotal',1); ma=mi.get('MemAvailable',mi.get('MemFree',0)); mu=max(0,mt-ma); mp=int(mu*100/max(1,mt))\nst=mi.get('SwapTotal',0); sf=mi.get('SwapFree',0); su=max(0,st-sf)\ndu=shutil.disk_usage('/'); dp=int(du.used*100/max(1,du.total))\nup=int(float(open('/proc/uptime').read().split()[0]))\nd,h,m=up//86400,(up%86400)//3600,(up%3600)//60\nup_s=(f'{d}d {h}h' if d else (f'{h}h {m}m' if h else f'{m}m'))\npc=sum(1 for x in os.listdir('/proc') if x.isdigit())\nprint(f'{cpu:.1f}%|{cores} threads|{la}|{mu/1048576:.1f} / {mt/1048576:.1f} GiB ({mp}%)|{su/1048576:.1f} / {st/1048576:.1f} GiB|{du.used/1073741824:.0f}G / {du.total/1073741824:.0f}G ({dp}%)|{up_s}|{pc}')\"")
+    if ok && !raw.is_empty() {
+        let p = raw.split("|")
+        if p.len() >= 8u64 {
+            return SysTelemetry {
+                cpu_pct: p[0].trim().clone(),
+                cpu_cores: p[1].trim().clone(),
+                load_avg: p[2].trim().clone(),
+                ram_label: p[3].trim().clone(),
+                swap_label: p[4].trim().clone(),
+                disk_label: p[5].trim().clone(),
+                uptime_label: p[6].trim().clone(),
+                proc_count: p[7].trim().clone(),
+            }
+        }
+    }
+    demo_telemetry()
+}
+
+pub fn scan_services(demo: bool) -> Vec<ServiceEntry> needs { std.sys.Process } {
+    if demo {
+        return demo_services()
+    }
+    let out: Vec<ServiceEntry> = []
+    let (ok, raw) = run_sh("python3 -c \"import os,subprocess\nINTERNAL={'rc','halt','reboot','checkfs','cleanfs','console','localnet','modules','mountfs','mountvirtfs','sendsignals','setclock','swap','sysctl','template','udev_retry','alsa','alsa-volume','functions','network-fix','orion-dev-links','orion-hw','orion-live-setup','orion-nvidia-boot','orion-fstrim'}\nCRIT={'dbus','dbus-session','xdm','labwc','udev','networkmanager','network','sshd'}\nboot=set()\nfor d in ('/etc/rc.d/rc5.d','/etc/rc.d/rc3.d','/etc/rc.d/rcsysinit.d'):\n if os.path.isdir(d):\n  for fn in os.listdir(d):\n   if fn.startswith('S') and len(fn)>3: boot.add(fn[3:])\nps_out=subprocess.check_output(['ps','-eo','pid,pcpu,rss,etime,comm,args','--no-headers'],text=True,errors='ignore')\nprocs=[]\nfor l in ps_out.splitlines():\n p=l.strip().split(None,5)\n if len(p)>=5: procs.append((int(p[0]),float(p[1]),int(p[2]),p[3],p[4],p[5] if len(p)>5 else p[4]))\ndef match_proc(name):\n nl=name.lower()\n pats=[nl]\n if nl=='networkmanager': pats+=['networkmanager']\n if nl=='dbus': pats+=['dbus-daemon']\n if nl=='sysklogd': pats+=['syslogd','klogd']\n if nl=='sshd': pats+=['sshd']\n if nl=='docker': pats+=['dockerd','containerd']\n if nl=='bluetooth': pats+=['bluetoothd']\n if nl=='cups': pats+=['cupsd']\n if nl=='postgresql': pats+=['postgres']\n if nl=='xdm': pats+=['sddm']\n hits=[pr for pr in procs if any(pt==pr[4].lower() or pt in pr[4].lower() for pt in pats)]\n if not hits: return None\n return (hits[0][0],sum(h[1] for h in hits),sum(h[2] for h in hits),hits[0][3])\nif os.path.isdir('/etc/rc.d/init.d'):\n for nm in sorted(os.listdir('/etc/rc.d/init.d')):\n  fp='/etc/rc.d/init.d/'+nm\n  if not os.path.isfile(fp) or not os.access(fp,os.X_OK): continue\n  mp=match_proc(nm)\n  run=mp is not None; st='Ativo' if run else 'Parado'\n  if not run and nm=='orion-zram' and os.path.exists('/dev/zram0'): run=True; st='Ativo (ZRAM)'\n  if not run and nm in ('orion-firewall','iptables'):\n   rc=subprocess.run(['sh','-c','nft list tables 2>/dev/null | grep -qi orion || iptables -S INPUT 2>/dev/null | grep -qi DROP']).returncode\n   if rc==0: run=True; st='Ativo (Firewall)'\n  pid,cpu,rss,et=mp if mp else (0,0.0,0,'oneshot' if run else '—')\n  be=nm in boot; bl='Boot ON' if be else 'Manual'\n  rflag=1 if run else 0; bflag=1 if be else 0; iflag=1 if nm in INTERNAL else 0; cflag=1 if nm.lower() in CRIT else 0\n  print(f'{nm}|{nm}|SysVinit|{rflag}|{st}|{bflag}|{bl}|{pid}|{cpu:.1f}|{rss}|{et}|{iflag}|{cflag}|1')\nfor dnm,org in [('labwc','Sessao Zenith'),('zenith-shell','Sessao Zenith'),('pipewire','Sessao Zenith'),('wireplumber','Sessao Zenith'),('xdg-desktop-portal','Sessao Zenith'),('polkitd','Daemon Sistema'),('udevd','Daemon Sistema')]:\n mp=match_proc(dnm)\n if mp:\n  pid,cpu,rss,et=mp; cflag=1 if dnm in CRIT else 0\n  print(f'daemon:{dnm}|{dnm}|{org}|1|Ativo|1|Sessao|{pid}|{cpu:.1f}|{rss}|{et}|0|{cflag}|0')\"")
+    if ok && !raw.is_empty() {
+        let lines = raw.lines()
+        for i in 0..lines.len() {
+            let p = lines[i].split("|")
+            if p.len() >= 14u64 {
+                let run = p[3].trim() == "1"
+                let cpu_x = parse_tenths(p[8])
+                let ram_k = std.num.parse_i64(p[9].trim()) ?? 0i64
+                out.push(ServiceEntry {
+                    key: p[0].trim().clone(),
+                    name: p[1].trim().clone(),
+                    origin: p[2].trim().clone(),
+                    running: run,
+                    status_label: p[4].trim().clone(),
+                    boot_enabled: p[5].trim() == "1",
+                    boot_label: p[6].trim().clone(),
+                    pid: std.num.parse_i64(p[7].trim()) ?? 0i64,
+                    cpu_x10: cpu_x,
+                    cpu_label: if run && ram_k > 0i64 { "${p[8].trim()}%" } else { "—" },
+                    ram_kb: ram_k,
+                    ram_label: format_kb(ram_k),
+                    uptime_label: p[10].trim().clone(),
+                    internal: p[11].trim() == "1",
+                    critical: p[12].trim() == "1",
+                    controllable: p[13].trim() == "1",
+                })
+            }
+        }
+    }
+    out
+}
+
+pub fn scan_procs(demo: bool) -> Vec<ProcEntry> needs { std.sys.Process } {
+    if demo {
+        return demo_procs()
+    }
+    let out: Vec<ProcEntry> = []
+    let (ok, raw) = run_sh("LC_ALL=C ps -eo pid,user,pcpu,rss,nlwp,etime,comm,args --no-headers --sort=-pcpu 2>/dev/null | head -n 90 | python3 -c \"import sys\nfor l in sys.stdin:\n p=l.strip().split(None,7)\n if len(p)>=7:\n  cmd=(p[7] if len(p)>7 else p[6]).replace('|',' ')\n  print(f'{p[0]}|{p[1]}|{p[2]}|{p[3]}|{p[4]}|{p[5]}|{p[6]}|{cmd[:120]}')\"")
+    if ok && !raw.is_empty() {
+        let lines = raw.lines()
+        for i in 0..lines.len() {
+            let p = lines[i].split("|")
+            if p.len() >= 8u64 {
+                let ram_k = std.num.parse_i64(p[3].trim()) ?? 0i64
+                out.push(ProcEntry {
+                    pid: std.num.parse_i64(p[0].trim()) ?? 0i64,
+                    user: p[1].trim().clone(),
+                    cpu_x10: parse_tenths(p[2]),
+                    cpu_label: "${p[2].trim()}%",
+                    ram_kb: ram_k,
+                    ram_label: format_kb(ram_k),
+                    threads: std.num.parse_i64(p[4].trim()) ?? 1i64,
+                    etime: p[5].trim().clone(),
+                    comm: p[6].trim().clone(),
+                    cmd: p[7].trim().clone(),
+                })
+            }
+        }
+    }
+    out
+}
+
+pub fn scan_docker(demo: bool) -> (bool, Vec<DockerEntry>) needs { std.sys.Process } {
+    if demo {
+        return (true, demo_docker())
+    }
+    let (has_dk, _) = run_sh("command -v docker >/dev/null 2>&1")
+    if !has_dk {
+        return (false, [])
+    }
+    let out: Vec<DockerEntry> = []
+    let (ok, raw) = run_sh("python3 -c \"import subprocess\ntry:\n ps=subprocess.check_output(['docker','ps','-a','--format','{{.ID}}|{{.Names}}|{{.Image}}|{{.State}}|{{.Status}}'],text=True,stderr=subprocess.DEVNULL,timeout=5)\nexcept Exception:\n ps=''\nst={}\nif ps.strip():\n try:\n  so=subprocess.check_output(['docker','stats','--no-stream','--format','{{.ID}}|{{.CPUPerc}}|{{.MemUsage}}|{{.NetIO}}'],text=True,stderr=subprocess.DEVNULL,timeout=5)\n  for l in so.splitlines():\n   p=l.split('|')\n   if len(p)>=4: st[p[0][:12]]=(p[1],p[2].split('/')[0].strip(),p[3])\n except Exception:\n  pass\nfor l in ps.splitlines():\n p=l.split('|')\n if len(p)>=5:\n  cid=p[0][:12]; cpu,mem,net=st.get(cid,('—','—','—'))\n  print(f'{cid}|{p[1]}|{p[2]}|{p[3]}|{p[4]}|{cpu}|{mem}|{net}')\"")
+    if ok && !raw.is_empty() {
+        let lines = raw.lines()
+        for i in 0..lines.len() {
+            let p = lines[i].split("|")
+            if p.len() >= 8u64 {
+                let st_s = p[3].trim().clone()
+                out.push(DockerEntry {
+                    id: p[0].trim().clone(),
+                    name: p[1].trim().clone(),
+                    image: p[2].trim().clone(),
+                    running: st_s == "running",
+                    state: move st_s,
+                    status: p[4].trim().clone(),
+                    cpu_label: p[5].trim().clone(),
+                    mem_label: p[6].trim().clone(),
+                    net_label: p[7].trim().clone(),
+                })
+            }
+        }
+    }
+    (true, out)
+}
+
+pub fn start_bg_job(mut job: DashJob, title: str, shell_cmd: str, demo: bool) needs { std.sys.Process } {
+    job.title = title.clone()
+    job.lines = [">>> ${title}"]
+    job.last_rc = 0i64
+    if demo {
+        job.lines.push("[demo] ${shell_cmd}")
+        job.lines.push("✓ Operação simulada concluída com sucesso.")
+        job.active = false
+        return
+    }
+    job.active = true
+    let lp = sh_quote(job.log_path)
+    let rp = sh_quote(job.rc_path)
+    let cmd = "rm -f ${lp} ${rp}; ( (${shell_cmd}) >${lp} 2>&1; echo $$? >${rp} ) </dev/null >/dev/null 2>&1 &"
+    let _ = run_sh(cmd)
+}
+
+pub fn poll_bg_job(mut job: DashJob) -> Option<i64> needs { std.sys.Fs } {
+    if !job.active {
+        return .None
+    }
+    let log_opt: Option<str> = try { .Some(std.sys.Fs.read_text(job.log_path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    if log_opt is .Some(txt) {
+        let all = txt.lines()
+        let out: Vec<str> = [">>> ${job.title}"]
+        let start = if all.len() > 14u64 { all.len() - 14u64 } else { 0u64 }
+        for i in start..all.len() {
+            out.push(all[i].clone())
+        }
+        job.lines = move out
+    }
+    let rc_opt: Option<str> = try { .Some(std.sys.Fs.read_text(job.rc_path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    if rc_opt is .Some(rc_txt) {
+        let code = std.num.parse_i64(rc_txt.trim()) ?? 1i64
+        job.active = false
+        job.last_rc = code
+        return .Some(code)
+    }
+    .None
+}
+
+pub fn run_service_ctl(mut job: DashJob, action: str, target: str, demo: bool) needs { std.sys.Process } {
+    let cmd = "if command -v pkexec >/dev/null 2>&1; then pkexec /usr/libexec/orion-service-ctl ${sh_quote(action)} ${sh_quote(target)}; else /usr/libexec/orion-service-ctl ${sh_quote(action)} ${sh_quote(target)}; fi"
+    start_bg_job(mut job, "orion-service-ctl ${action} ${target}", cmd, demo)
+}

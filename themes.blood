@@ -1,0 +1,233 @@
+/// Dynamic Orion OS themes for Orion Dash 4.0.1 — synchronized with ~/.config/zenith/theme.json (preset, accent & buttonStyle).
+namespace orion_dash
+
+@derive(Copy, Eq, Show)
+pub enum DashTheme {
+    NeuroGrid,
+    LiquidGlass,
+    MintakaDark,
+}
+
+pub struct DashThemeSync {
+    theme: DashTheme,
+    accent: str,
+    button_style: str,
+}
+
+pub struct DashPalette {
+    bg: ui.Color,
+    panel_bg: ui.Color,
+    card_bg: ui.Color,
+    row_bg: ui.Color,
+    border: ui.Color,
+    accent: ui.Color,
+    accent_soft: ui.Color,
+    accent_border: ui.Color,
+    success: ui.Color,
+    success_soft: ui.Color,
+    warning: ui.Color,
+    warning_soft: ui.Color,
+    danger: ui.Color,
+    danger_soft: ui.Color,
+    text_primary: ui.Color,
+    text_secondary: ui.Color,
+    text_muted: ui.Color,
+    btn_hover: ui.Color,
+    btn_dark: ui.Color,
+}
+
+pub fn dash_theme_from_preset(preset: str) -> DashTheme {
+    match std.text.ascii_lower_str(preset.trim()) {
+        "liquid-glass" | "liquidglass" => .LiquidGlass,
+        "mintaka-dark" | "mintaka-clean" | "mintaka" => .MintakaDark,
+        _ => .NeuroGrid,
+    }
+}
+
+priv fn hex_digit(b: u8) -> i64 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i64() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i64() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i64() }
+    -1i64
+}
+
+priv fn parse_hex_pair(hi: u8, lo: u8) -> Option<u8> {
+    let a = hex_digit(hi)
+    let b = hex_digit(lo)
+    if a < 0i64 || b < 0i64 { return .None }
+    .Some((a * 16i64 + b).to_u8())
+}
+
+pub fn accent_rgb_from_name(name: str) -> (u8, u8, u8) {
+    let low = std.text.ascii_lower_str(name.trim())
+    match low {
+        "cyan" => (0u8, 229u8, 255u8),
+        "blue" => (59u8, 130u8, 246u8),
+        "violet" => (139u8, 92u8, 246u8),
+        "magenta" => (217u8, 70u8, 239u8),
+        "rose" => (244u8, 63u8, 94u8),
+        "crimson" => (239u8, 68u8, 68u8),
+        "orange" => (249u8, 115u8, 22u8),
+        "amber" => (245u8, 158u8, 11u8),
+        "gold" => (234u8, 179u8, 8u8),
+        "emerald" => (16u8, 185u8, 129u8),
+        "teal" => (20u8, 184u8, 166u8),
+        "ice" | "frost" => (226u8, 241u8, 255u8),
+        _ => {
+            let bs = std.bytes.of_str(low)
+            let off: u64 = if bs.len() == 7u64 && bs[0] == 35u8 { 1u64 } else { 0u64 }
+            if bs.len() == off + 6u64 {
+                if parse_hex_pair(bs[off], bs[off + 1u64]) is .Some(r) {
+                    if parse_hex_pair(bs[off + 2u64], bs[off + 3u64]) is .Some(g) {
+                        if parse_hex_pair(bs[off + 4u64], bs[off + 5u64]) is .Some(b) {
+                            return (r, g, b)
+                        }
+                    }
+                }
+            }
+            (217u8, 70u8, 239u8)
+        },
+    }
+}
+
+pub fn dash_palette_with_accent(t: DashTheme, accent_name: str) -> DashPalette {
+    let (ar, ag, ab) = accent_rgb_from_name(accent_name)
+    let acc = ui.Color.srgb(ar, ag, ab, 1.0)
+    let acc_soft = ui.Color.srgb(ar, ag, ab, 0.17)
+    let acc_bdr = ui.Color.srgb(ar, ag, ab, 0.74)
+    let br: u8 = ((ar.to_u64() * 24u64) / 100u64 + 18u64).to_u8()
+    let bg_c: u8 = ((ag.to_u64() * 22u64) / 100u64 + 18u64).to_u8()
+    let bb: u8 = ((ab.to_u64() * 24u64) / 100u64 + 24u64).to_u8()
+
+    match t {
+        .NeuroGrid => DashPalette {
+            bg: ui.Color.srgb(4u8, 3u8, 7u8, 1.0),
+            panel_bg: ui.Color.srgb(8u8, 6u8, 13u8, 1.0),
+            card_bg: ui.Color.srgb(12u8, 9u8, 19u8, 1.0),
+            row_bg: ui.Color.srgb(10u8, 7u8, 16u8, 1.0),
+            border: ui.Color.srgb(br, bg_c, bb, 0.90),
+            accent: acc,
+            accent_soft: acc_soft,
+            accent_border: acc_bdr,
+            success: ui.Color.srgb(45u8, 235u8, 168u8, 1.0),
+            success_soft: ui.Color.srgb(45u8, 235u8, 168u8, 0.15),
+            warning: ui.Color.srgb(255u8, 206u8, 92u8, 1.0),
+            warning_soft: ui.Color.srgb(255u8, 206u8, 92u8, 0.14),
+            danger: ui.Color.srgb(255u8, 86u8, 130u8, 1.0),
+            danger_soft: ui.Color.srgb(255u8, 86u8, 130u8, 0.16),
+            text_primary: ui.Color.srgb(247u8, 244u8, 255u8, 1.0),
+            text_secondary: ui.Color.srgb(206u8, 198u8, 224u8, 1.0),
+            text_muted: ui.Color.srgb(138u8, 128u8, 160u8, 1.0),
+            btn_hover: ui.Color.srgb(24u8, 18u8, 36u8, 1.0),
+            btn_dark: ui.Color.srgb(6u8, 5u8, 12u8, 1.0),
+        },
+        .LiquidGlass => DashPalette {
+            bg: ui.Color.srgb(9u8, 15u8, 27u8, 1.0),
+            panel_bg: ui.Color.srgb(15u8, 24u8, 41u8, 0.94),
+            card_bg: ui.Color.srgb(21u8, 33u8, 55u8, 0.90),
+            row_bg: ui.Color.srgb(18u8, 28u8, 46u8, 0.90),
+            border: ui.Color.srgb(112u8, 170u8, 224u8, 0.36),
+            accent: acc,
+            accent_soft: acc_soft,
+            accent_border: acc_bdr,
+            success: ui.Color.srgb(56u8, 238u8, 176u8, 1.0),
+            success_soft: ui.Color.srgb(56u8, 238u8, 176u8, 0.16),
+            warning: ui.Color.srgb(255u8, 210u8, 102u8, 1.0),
+            warning_soft: ui.Color.srgb(255u8, 210u8, 102u8, 0.15),
+            danger: ui.Color.srgb(255u8, 108u8, 146u8, 1.0),
+            danger_soft: ui.Color.srgb(255u8, 108u8, 146u8, 0.18),
+            text_primary: ui.Color.srgb(245u8, 250u8, 255u8, 1.0),
+            text_secondary: ui.Color.srgb(196u8, 218u8, 242u8, 1.0),
+            text_muted: ui.Color.srgb(136u8, 166u8, 198u8, 1.0),
+            btn_hover: ui.Color.srgb(32u8, 52u8, 84u8, 1.0),
+            btn_dark: ui.Color.srgb(8u8, 14u8, 26u8, 1.0),
+        },
+        .MintakaDark => DashPalette {
+            bg: ui.Color.srgb(11u8, 12u8, 17u8, 1.0),
+            panel_bg: ui.Color.srgb(16u8, 18u8, 26u8, 1.0),
+            card_bg: ui.Color.srgb(22u8, 25u8, 35u8, 1.0),
+            row_bg: ui.Color.srgb(18u8, 21u8, 30u8, 1.0),
+            border: ui.Color.srgb(46u8, 52u8, 70u8, 1.0),
+            accent: acc,
+            accent_soft: acc_soft,
+            accent_border: acc_bdr,
+            success: ui.Color.srgb(52u8, 211u8, 153u8, 1.0),
+            success_soft: ui.Color.srgb(52u8, 211u8, 153u8, 0.16),
+            warning: ui.Color.srgb(251u8, 191u8, 36u8, 1.0),
+            warning_soft: ui.Color.srgb(251u8, 191u8, 36u8, 0.15),
+            danger: ui.Color.srgb(248u8, 113u8, 113u8, 1.0),
+            danger_soft: ui.Color.srgb(248u8, 113u8, 113u8, 0.16),
+            text_primary: ui.Color.srgb(242u8, 244u8, 252u8, 1.0),
+            text_secondary: ui.Color.srgb(196u8, 202u8, 222u8, 1.0),
+            text_muted: ui.Color.srgb(130u8, 138u8, 166u8, 1.0),
+            btn_hover: ui.Color.srgb(34u8, 38u8, 54u8, 1.0),
+            btn_dark: ui.Color.srgb(10u8, 12u8, 18u8, 1.0),
+        },
+    }
+}
+
+priv fn json_str_or(cur: std.json.Cursor, key: str, fallback: str) -> str {
+    let opt: Option<str> = try { cur.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    match move opt {
+        .Some(v) => v,
+        .None => fallback,
+    }
+}
+
+pub fn load_zenith_theme_sync(home: str, demo: bool) -> DashThemeSync needs { std.sys.Fs } {
+    if demo {
+        return DashThemeSync { theme: .NeuroGrid, accent: "magenta", button_style: "rounded" }
+    }
+    let path = "${home}/.config/zenith/theme.json"
+    let raw: Option<str> = try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
+    }
+    let .Some(txt) = raw else {
+        return DashThemeSync { theme: .NeuroGrid, accent: "magenta", button_style: "rounded" }
+    }
+    let cur = std.json.Cursor.new(std.bytes.of_str(txt))
+    let preset = json_str_or(cur, "preset", "neuro-grid")
+    let accent = json_str_or(cur, "accent", "magenta")
+    let bs = json_str_or(cur, "buttonStyle", "rounded")
+    DashThemeSync { theme: dash_theme_from_preset(preset), accent, button_style: bs }
+}
+
+pub fn dash_paint_chamfer_poly(
+    mut c: ui.canvas.Ctx,
+    w: f32,
+    h: f32,
+    bw: f32,
+    c_border: ui.Color,
+    c_left: ui.Color,
+    c_right: ui.Color,
+) {
+    let ins: f32 = 1.0
+    let x0 = ins
+    let y0 = ins
+    let x1 = if w - ins > x0 + 10.0 { w - ins } else { x0 + 10.0 }
+    let y1 = if h - ins > y0 + 8.0 { h - ins } else { y0 + 8.0 }
+    let rh = y1 - y0
+    let cut_raw = rh * 0.30
+    let cut = if cut_raw > 8.0 { 8.0 } else if cut_raw < 4.5 { 4.5 } else { cut_raw }
+
+    let p0 = ui.canvas.Pt.new(x0 + cut, y0)
+    let p1 = ui.canvas.Pt.new(x1, y0)
+    let p2 = ui.canvas.Pt.new(x1, y1 - cut)
+    let p3 = ui.canvas.Pt.new(x1 - cut, y1)
+    let p4 = ui.canvas.Pt.new(x0, y1)
+    let p5 = ui.canvas.Pt.new(x0, y0 + cut)
+
+    ui.canvas.Ctx.tri(mut c, p0, p1, p2, c_left, c_right, c_right, 0u32)
+    ui.canvas.Ctx.tri(mut c, p0, p2, p3, c_left, c_right, c_right, 0u32)
+    ui.canvas.Ctx.tri(mut c, p0, p3, p4, c_left, c_right, c_left, 0u32)
+    ui.canvas.Ctx.tri(mut c, p0, p4, p5, c_left, c_left, c_left, 0u32)
+
+    let edge = ui.canvas.StrokeStyle { width: bw, ink: c_border, caps: ui.CAP_ROUND }
+    ui.canvas.Ctx.line(mut c, p0, p1, edge)
+    ui.canvas.Ctx.line(mut c, p1, p2, edge)
+    ui.canvas.Ctx.line(mut c, p2, p3, edge)
+    ui.canvas.Ctx.line(mut c, p3, p4, edge)
+    ui.canvas.Ctx.line(mut c, p4, p5, edge)
+    ui.canvas.Ctx.line(mut c, p5, p0, edge)
+}
